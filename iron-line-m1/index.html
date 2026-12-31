@@ -52,7 +52,6 @@
   <div class="item"><span class="k">자금</span><span id="money">2,000</span></div>
   <div class="item"><span class="k">일자</span><span class="v" id="day">1</span></div>
   <div class="item"><span class="k">기관차</span><span class="v" id="locos">0</span></div>
-  <div class="item"><span class="k">배속</span><span class="v">1×</span></div>
   <div class="grow"></div>
   <button id="btnFollow">추적</button>
   <button id="btnReset" class="dev">새 게임</button>
@@ -33593,6 +33592,25 @@ void main() {
   function stationLinked(st2, sx, sz) {
     return !!trackBeside(st2, sx, sz);
   }
+  function stopShort(st2, path) {
+    if (!path || path.length < 4) return path;
+    const last2 = path[path.length - 1];
+    for (const p of PORTS) {
+      const [dx, dz] = STEP[p];
+      const n = cellAt(st2, last2[0] + dx, last2[1] + dz);
+      if (n && (n.kind === "station" || n.kind === "mine")) return path.slice(0, -1);
+    }
+    return path;
+  }
+  function setPath(st2, tr, path, mode) {
+    path = stopShort(st2, path);
+    const nx = path[1] ? path[1] : path[0];
+    const nd = [Math.sign(nx[0] - tr.x), Math.sign(nx[1] - tr.z)];
+    if (tr.dir && tr.dir[0] * nd[0] + tr.dir[1] * nd[1] < 0) tr.reversed = true;
+    tr.dir = nd;
+    tr.path = path.slice(1);
+    tr.mode = mode;
+  }
   function dispatchTrain(st2) {
     const stationCell = findCells(st2, "station")[0];
     if (!stationCell) return { ok: false, reason: "\uC5ED\uC774 \uC5C6\uC2B5\uB2C8\uB2E4" };
@@ -33601,9 +33619,10 @@ void main() {
     const station = villagePoint(st2);
     if (!station) return { ok: false, reason: "\uC5ED\uC744 \uC120\uB85C \uC606\uC5D0 \uBD99\uC5EC \uC8FC\uC138\uC694" };
     if (!mine) return { ok: false, reason: "\uD0C4\uAD11(\uB610\uB294 \uD0C4\uAD11 \uC606 \uC5ED)\uC774 \uC120\uB85C\uB85C \uC774\uC5B4\uC838\uC57C \uD569\uB2C8\uB2E4" };
-    const path = findPath(st2, station, mine);
+    let path = findPath(st2, station, mine);
     if (!path) return { ok: false, reason: "\uC120\uB85C\uAC00 \uC774\uC5B4\uC9C0\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4" };
     st2.money -= COST.train;
+    path = stopShort(st2, path);
     const tr = {
       id: st2.nextTrainId++,
       x: station[0],
@@ -33615,10 +33634,12 @@ void main() {
       mode: "to_mine",
       deliveries: 0
     };
+    tr.dir = path[1] ? [Math.sign(path[1][0] - station[0]), Math.sign(path[1][1] - station[1])] : null;
     st2.trains.push(tr);
     return { ok: true, train: tr.id, cost: COST.train };
   }
   var SPEED = 1.5;
+  var STOP_BACK = 0.34;
   var DWELL = 0.9;
   function tick(st2, dt) {
     const events = [];
@@ -33633,7 +33654,7 @@ void main() {
           const target = tr.mode === "to_mine" ? minePoint(st2) : villagePoint(st2);
           const p = target ? findPath(st2, [tr.x, tr.z], target) : null;
           if (p && p.length > 1) {
-            tr.path = p.slice(1);
+            setPath(st2, tr, p, tr.mode);
             tr.stalled = false;
             events.push({ type: "resume", train: tr.id });
           }
@@ -33649,8 +33670,7 @@ void main() {
           }
           tr.cargo = 1;
           events.push({ type: "load", train: tr.id });
-          tr.path = path.slice(1);
-          tr.mode = "to_station";
+          setPath(st2, tr, path, "to_station");
           tr.dwell = DWELL;
         } else {
           if (tr.cargo) {
@@ -33668,8 +33688,7 @@ void main() {
             events.push({ type: "stall", train: tr.id });
             continue;
           }
-          tr.path = path.slice(1);
-          tr.mode = "to_mine";
+          setPath(st2, tr, path, "to_mine");
           tr.dwell = DWELL;
         }
         continue;
@@ -33679,6 +33698,7 @@ void main() {
       const dist = diag ? Math.SQRT2 : 1;
       tr.t += SPEED * (diag ? 1.2 : 1) * dt / dist;
       if (tr.t >= 1) {
+        tr.dir = [nx - tr.x, nz - tr.z];
         tr.x = nx;
         tr.z = nz;
         tr.path.shift();
@@ -33690,7 +33710,10 @@ void main() {
   }
   function trainWorld(st2, tr) {
     const cx = tr.x - GRID / 2 + 0.5, cz = tr.z - GRID / 2 + 0.5;
-    if (!tr.path.length) return { x: cx, z: cz };
+    if (!tr.path.length) {
+      const d = tr.dir || [0, 0];
+      return { x: cx - d[0] * STOP_BACK, z: cz - d[1] * STOP_BACK };
+    }
     const [nx, nz] = tr.path[0];
     const tx = nx - GRID / 2 + 0.5, tz = nz - GRID / 2 + 0.5;
     return { x: cx + (tx - cx) * tr.t, z: cz + (tz - cz) * tr.t };
@@ -33988,6 +34011,8 @@ void main() {
   seedMap(st);
   var cellWorld = (x, z) => new Vector3(x - GRID / 2 + 0.5, 0, z - GRID / 2 + 0.5);
   var worldCell = (p) => [Math.round(p.x + GRID / 2 - 0.5), Math.round(p.z + GRID / 2 - 0.5)];
+  var TRAIN_SCALE = 0.6;
+  var WAGON_GAP = 0.78;
   var LINK_DOT_GEO = new SphereGeometry(0.06, 10, 8);
   var LINK_DOT_OK = new MeshStandardMaterial({ color: 3129178, emissive: 1866296, roughness: 0.6 });
   var LINK_DOT_NO = new MeshStandardMaterial({ color: 15769658, emissive: 9065488, roughness: 0.6 });
@@ -33996,6 +34021,7 @@ void main() {
   var trainMeshes = /* @__PURE__ */ new Map();
   var wagonMeshes = /* @__PURE__ */ new Map();
   var trainTrail = /* @__PURE__ */ new Map();
+  var lastDirMap = /* @__PURE__ */ new Map();
   function trailPush(id, x, z) {
     let t = trainTrail.get(id);
     if (!t) {
@@ -34038,6 +34064,27 @@ void main() {
     trainMeshes = /* @__PURE__ */ new Map();
     wagonMeshes.clear();
   }
+  var PIVOT_CACHE = /* @__PURE__ */ new Map();
+  function pivotOf(src) {
+    let p = PIVOT_CACHE.get(src);
+    if (!p) {
+      const box = new Box3().setFromObject(src);
+      const c = new Vector3();
+      box.getCenter(c);
+      p = { x: c.x, z: c.z };
+      PIVOT_CACHE.set(src, p);
+    }
+    return p;
+  }
+  function addTrackPiece(src, x, z, rotY, y = 5e-3) {
+    const o = src.clone(true);
+    const p = pivotOf(src);
+    const cw = cellWorld(x, z);
+    o.position.set(cw.x, y, cw.z);
+    o.rotation.y = -rotY;
+    world.add(o);
+    return o;
+  }
   function addClone(src, x, z, rotY, y = 0) {
     const o = src.clone(true);
     o.position.set(cellWorld(x, z).x, y, cellWorld(x, z).z);
@@ -34052,7 +34099,7 @@ void main() {
       const [x, z] = k.split(",").map(Number);
       if (c.kind === "track") {
         const src = ASSETS[PIECE_ASSET[c.piece]];
-        if (src) addClone(src, x, z, MathUtils.degToRad(c.rot || 0), 5e-3);
+        if (src) addTrackPiece(src, x, z, MathUtils.degToRad(c.rot || 0), 5e-3);
       } else if (c.kind === "station" && ASSETS.station) {
         addClone(ASSETS.station, x, z, c.rot || 0);
         const linked = stationLinked(st, x, z);
@@ -34080,27 +34127,33 @@ void main() {
     }
     for (const tr of st.trains) {
       if (!ASSETS.loco) break;
+      if (tr.reversed) {
+        trainTrail.delete(tr.id);
+        tr.reversed = false;
+      }
       const o = ASSETS.loco.clone(true);
+      o.scale.setScalar(TRAIN_SCALE);
       const w = trainWorld(st, tr);
       o.position.set(w.x, 0.02, w.z);
       if (tr.path.length) {
         const [nx, nz] = tr.path[0];
         const tw = cellWorld(nx, nz);
-        o.rotation.y = Math.atan2(tw.x - w.x, tw.z - w.z) + Math.PI / 2;
+        o.rotation.y = Math.atan2(tw.x - w.x, tw.z - w.z) + Math.PI / 2 + Math.PI;
       }
       world.add(o);
       if (ASSETS.wagon) {
         const wg = ASSETS.wagon.clone(true);
+        wg.scale.setScalar(TRAIN_SCALE);
         trailPush(tr.id, w.x, w.z);
-        let dirX = 1, dirZ = 0;
+        let dirX = tr.dir ? tr.dir[0] : 1, dirZ = tr.dir ? tr.dir[1] : 0;
         if (tr.path.length) {
           const tw = cellWorld(tr.path[0][0], tr.path[0][1]);
           dirX = tw.x - w.x;
           dirZ = tw.z - w.z;
         }
         const len = Math.hypot(dirX, dirZ) || 1;
-        const fallback = { x: w.x - dirX / len * 1.05, z: w.z - dirZ / len * 1.05, ang: Math.atan2(dirX, dirZ) };
-        const wp = trailPoint(tr.id, 1.05, fallback);
+        const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
+        const wp = trailPoint(tr.id, WAGON_GAP, fallback);
         wg.position.set(wp.x, 0.02, wp.z);
         wg.rotation.y = wp.ang + Math.PI / 2;
         world.add(wg);
@@ -34157,10 +34210,12 @@ void main() {
   }
   function choosePiece(x, z, extra) {
     const ports = connectedPorts(x, z, extra);
-    for (const pp of ORTH) {
-      const [sx, sz] = STEP8[pp];
-      const nb = cellAt(st, x + sx, z + sz);
-      if (nb && (nb.kind === "station" || nb.kind === "mine" || nb.kind === "house") && !ports.includes(pp)) ports.push(pp);
+    if (ports.filter((p) => ORTH.includes(p)).length <= 1) {
+      for (const pp of ORTH) {
+        const [sx, sz] = STEP8[pp];
+        const nb = cellAt(st, x + sx, z + sz);
+        if (nb && (nb.kind === "station" || nb.kind === "mine" || nb.kind === "house") && !ports.includes(pp)) ports.push(pp);
+      }
     }
     const orth = ports.filter((p) => ORTH.includes(p));
     const diag = ports.filter((p) => !ORTH.includes(p));
@@ -34213,6 +34268,62 @@ void main() {
           if (seen.has(k)) continue;
           seen.add(k);
           refreshCell(x + dx, z + dz);
+        }
+      }
+    }
+  }
+  function settleTracks() {
+    const keys = Object.keys(st.cells).filter((k) => st.cells[k] && st.cells[k].kind === "track");
+    for (let pass = 0; pass < 4; pass++) {
+      for (const k of keys) {
+        const [x, z] = k.split(",").map(Number);
+        const cur = st.cells[k];
+        if (!cur || cur.kind !== "track") continue;
+        const pick = choosePiece(x, z);
+        if (pick && (pick.piece !== cur.piece || pick.rot !== cur.rot)) {
+          cur.piece = pick.piece;
+          cur.rot = pick.rot;
+        }
+      }
+    }
+    for (const k of keys) {
+      const [x, z] = k.split(",").map(Number);
+      const cur = st.cells[k];
+      if (!cur || cur.kind !== "track") continue;
+      const ports = piecePorts(cur.piece, cur.rot) || [];
+      let linked = 0, only = null;
+      for (const p of ports) {
+        const [dx, dz] = STEP8[p];
+        const n = cellAt(st, x + dx, z + dz);
+        const ok = n && (n.kind === "track" || n.kind === "station" || n.kind === "mine" || n.kind === "house");
+        if (ok) {
+          linked++;
+          only = p;
+        }
+      }
+      if (linked < 2) {
+        const pick = linked === 1 ? findPiece(only, OPP8[only]) || { piece: "straight", rot: 0 } : { piece: "straight", rot: 0 };
+        cur.piece = pick.piece;
+        cur.rot = pick.rot;
+      }
+    }
+    for (const k of keys) {
+      const [x, z] = k.split(",").map(Number);
+      const cur = st.cells[k];
+      if (!cur || cur.kind !== "track") continue;
+      const ports = piecePorts(cur.piece, cur.rot) || [];
+      for (const p of ports) {
+        const [dx, dz] = STEP8[p];
+        const n = cellAt(st, x + dx, z + dz);
+        if (!n || n.kind !== "track") continue;
+        const np = piecePorts(n.piece, n.rot) || [];
+        if (np.includes(OPP8[p])) continue;
+        const rest = ports.filter((q) => q !== p);
+        const alt = rest.length === 2 ? findPiece(rest[0], rest[1]) : rest.length === 1 ? findPiece(rest[0], OPP8[rest[0]]) : null;
+        if (alt) {
+          cur.piece = alt.piece;
+          cur.rot = alt.rot;
+          break;
         }
       }
     }
@@ -34291,6 +34402,7 @@ void main() {
     }
     for (const [fx, fz, fp] of forced) upgradeCell(fx, fz, fp);
     refreshAround(cells);
+    settleTracks();
     if (failed) toast(failed + "\uCE78\uC744 \uB193\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4");
     rebuild();
     return { placed, failed };
@@ -34445,6 +34557,7 @@ void main() {
       else {
         for (const [fx, fz, fp] of forced) upgradeCell(fx, fz, fp);
         refreshAround([[x, z]]);
+        settleTracks();
       }
     } else if (tool === "diag") {
       const auto = autoDiag(x, z);
@@ -34464,6 +34577,7 @@ void main() {
       if (!r.ok) toast(r.reason || "\uCCA0\uAC70\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
       else if (r.refund) st.money += r.refund;
       refreshAround([[x, z]]);
+      settleTracks();
     } else if (tool === "station") {
       let rot = 0, found = false;
       for (const pp of ORTH) {
@@ -34511,21 +34625,28 @@ void main() {
       for (const tr of st.trains) {
         const o = trainMeshes.get(tr.id);
         if (!o) continue;
+        if (tr.reversed) {
+          trainTrail.delete(tr.id);
+          tr.reversed = false;
+        }
         const w = trainWorld(st, tr);
         o.position.set(w.x, 0.02, w.z);
-        let dirX = 1, dirZ = 0;
+        let dirX = tr.dir ? tr.dir[0] : 1, dirZ = tr.dir ? tr.dir[1] : 0;
         if (tr.path.length) {
           const tw = cellWorld(tr.path[0][0], tr.path[0][1]);
           dirX = tw.x - w.x;
           dirZ = tw.z - w.z;
-          o.rotation.y = Math.atan2(dirX, dirZ) + Math.PI / 2;
+          o.rotation.y = Math.atan2(dirX, dirZ) + Math.PI / 2 + Math.PI;
         }
+        const prevDir = lastDirMap.get(tr.id);
+        if (tr.dir && prevDir && prevDir[0] * tr.dir[0] + prevDir[1] * tr.dir[1] < 0) trainTrail.delete(tr.id);
+        if (tr.dir) lastDirMap.set(tr.id, tr.dir);
         trailPush(tr.id, w.x, w.z);
         const wg = wagonMeshes.get(tr.id);
         if (wg) {
           const len = Math.hypot(dirX, dirZ) || 1;
-          const fallback = { x: w.x - dirX / len * 1.05, z: w.z - dirZ / len * 1.05, ang: Math.atan2(dirX, dirZ) };
-          const wp = trailPoint(tr.id, 1.05, fallback);
+          const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
+          const wp = trailPoint(tr.id, WAGON_GAP, fallback);
           wg.position.set(wp.x, 0.02, wp.z);
           const target = wp.ang + Math.PI / 2;
           let d = target - wg.rotation.y;
@@ -34624,6 +34745,7 @@ void main() {
     view.follow = false;
     document.getElementById("btnFollow").classList.remove("on");
     trainTrail.clear();
+    lastDirMap.clear();
     rebuild();
     fitCamera();
     save();
@@ -34707,6 +34829,7 @@ void main() {
       st = newState();
       seedMap(st);
       trainTrail.clear();
+      lastDirMap.clear();
       rebuild();
     },
     setView(o = {}) {
@@ -34745,6 +34868,41 @@ void main() {
       view.aheadP = p;
       view.aheadL = l;
       return { ...view };
+    },
+    pivots() {
+      const out = {};
+      for (const k of Object.keys(ASSETS)) {
+        const a = ASSETS[k];
+        if (!a) continue;
+        const p = pivotOf(a);
+        out[k] = [+p.x.toFixed(3), +p.z.toFixed(3)];
+      }
+      return out;
+    },
+    bboxRel() {
+      return world.children.map((o) => {
+        const b = new Box3().setFromObject(o);
+        const c = new Vector3();
+        b.getCenter(c);
+        return { n: o.name || "(none)", dx: +(c.x - o.position.x).toFixed(2), dz: +(c.z - o.position.z).toFixed(2), rot: +o.rotation.y.toFixed(2) };
+      });
+    },
+    meshes() {
+      return world.children.map((o) => [o.name || "(none)", +o.position.x.toFixed(2), +o.position.z.toFixed(2), o.children.length]);
+    },
+    piecePorts(piece, rot) {
+      return piecePorts(piece, rot);
+    },
+    trainWorld(tr) {
+      return trainWorld(st, tr);
+    },
+    wagonPos(id) {
+      const wg = wagonMeshes.get(id);
+      return wg ? [+wg.position.x.toFixed(2), +wg.position.z.toFixed(2)] : null;
+    },
+    trail(id) {
+      const t = trainTrail.get(id);
+      return t ? t.map((p) => [+p.x.toFixed(2), +p.z.toFixed(2)]) : null;
     },
     wagonRot(id) {
       const wg = wagonMeshes.get(id);
