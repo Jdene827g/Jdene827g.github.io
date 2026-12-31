@@ -33602,12 +33602,18 @@ void main() {
     }
     return path;
   }
-  function setPath(st2, tr, path, mode) {
+  function setPath(st2, tr, path, mode, hold) {
     path = stopShort(st2, path);
     const nx = path[1] ? path[1] : path[0];
     const nd = [Math.sign(nx[0] - tr.x), Math.sign(nx[1] - tr.z)];
-    if (tr.dir && tr.dir[0] * nd[0] + tr.dir[1] * nd[1] < 0) tr.reversed = true;
-    tr.dir = nd;
+    const flip = !!(tr.dir && tr.dir[0] * nd[0] + tr.dir[1] * nd[1] < 0);
+    if (hold) {
+      tr.nextDir = nd;
+      tr.nextFlip = flip;
+    } else {
+      if (flip) tr.reversed = true;
+      tr.dir = nd;
+    }
     tr.path = path.slice(1);
     tr.mode = mode;
   }
@@ -33618,7 +33624,22 @@ void main() {
     const mine = minePoint(st2);
     const station = villagePoint(st2);
     if (!station) return { ok: false, reason: "\uC5ED\uC744 \uC120\uB85C \uC606\uC5D0 \uBD99\uC5EC \uC8FC\uC138\uC694" };
-    if (!mine) return { ok: false, reason: "\uD0C4\uAD11(\uB610\uB294 \uD0C4\uAD11 \uC606 \uC5ED)\uC774 \uC120\uB85C\uB85C \uC774\uC5B4\uC838\uC57C \uD569\uB2C8\uB2E4" };
+    if (!mine) {
+      const mines = findCells(st2, "mine");
+      if (!mines.length) return { ok: false, reason: "\uD0C4\uAD11\uC774 \uC5C6\uC2B5\uB2C8\uB2E4. \uD0C4\uAD11\uC744 \uB193\uACE0 \uC120\uB85C\uB97C \uC774\uC5B4 \uC8FC\uC138\uC694" };
+      const [mx, mz] = mines[0];
+      let beside = null;
+      for (const p of PORTS) {
+        const [dx, dz] = STEP[p];
+        const t = cellAt(st2, mx + dx, mz + dz);
+        if (t && t.kind === "track") {
+          beside = [mx + dx, mz + dz];
+          break;
+        }
+      }
+      const where = beside ? ` \uC606 \uC120\uB85C (${beside[0]},${beside[1]})\uC774` : "\uC774";
+      return { ok: false, reason: `\uD0C4\uAD11 (${mx},${mz})${where} \uD0C4\uAD11\uACFC \uC774\uC5B4\uC9C0\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4. \uD0C4\uAD11\uC5D0\uC11C \uBC14\uB85C \uC120\uB85C\uB97C \uBED7\uC5B4 \uC8FC\uC138\uC694` };
+    }
     let path = findPath(st2, station, mine);
     if (!path) return { ok: false, reason: "\uC120\uB85C\uAC00 \uC774\uC5B4\uC9C0\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4" };
     st2.money -= COST.train;
@@ -33646,8 +33667,15 @@ void main() {
     for (const tr of st2.trains) {
       if (tr.dwell > 0) {
         tr.dwell -= dt;
-        if (tr.dwell <= 0) tr.dwell = 0;
-        else continue;
+        if (tr.dwell <= 0) {
+          tr.dwell = 0;
+          if (tr.nextDir) {
+            if (tr.nextFlip) tr.reversed = true;
+            tr.dir = tr.nextDir;
+            tr.nextDir = null;
+            tr.nextFlip = false;
+          }
+        } else continue;
       }
       if (!tr.path.length) {
         if (tr.stalled) {
@@ -33670,7 +33698,7 @@ void main() {
           }
           tr.cargo = 1;
           events.push({ type: "load", train: tr.id });
-          setPath(st2, tr, path, "to_station");
+          setPath(st2, tr, path, "to_station", true);
           tr.dwell = DWELL;
         } else {
           if (tr.cargo) {
@@ -33688,7 +33716,7 @@ void main() {
             events.push({ type: "stall", train: tr.id });
             continue;
           }
-          setPath(st2, tr, path, "to_mine");
+          setPath(st2, tr, path, "to_mine", true);
           tr.dwell = DWELL;
         }
         continue;
