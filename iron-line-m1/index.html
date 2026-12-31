@@ -14867,6 +14867,94 @@ SOFTWARE.
       return new _PlaneGeometry(data.width, data.height, data.widthSegments, data.heightSegments);
     }
   };
+  var SphereGeometry = class _SphereGeometry extends BufferGeometry {
+    /**
+     * Constructs a new sphere geometry.
+     *
+     * @param {number} [radius=1] - The sphere radius.
+     * @param {number} [widthSegments=32] - The number of horizontal segments. Minimum value is `3`.
+     * @param {number} [heightSegments=16] - The number of vertical segments. Minimum value is `2`.
+     * @param {number} [phiStart=0] - The horizontal starting angle in radians.
+     * @param {number} [phiLength=Math.PI*2] - The horizontal sweep angle size.
+     * @param {number} [thetaStart=0] - The vertical starting angle in radians.
+     * @param {number} [thetaLength=Math.PI] - The vertical sweep angle size.
+     */
+    constructor(radius = 1, widthSegments = 32, heightSegments = 16, phiStart = 0, phiLength = Math.PI * 2, thetaStart = 0, thetaLength = Math.PI) {
+      super();
+      this.type = "SphereGeometry";
+      this.parameters = {
+        radius,
+        widthSegments,
+        heightSegments,
+        phiStart,
+        phiLength,
+        thetaStart,
+        thetaLength
+      };
+      widthSegments = Math.max(3, Math.floor(widthSegments));
+      heightSegments = Math.max(2, Math.floor(heightSegments));
+      const thetaEnd = Math.min(thetaStart + thetaLength, Math.PI);
+      let index = 0;
+      const grid = [];
+      const vertex2 = new Vector3();
+      const normal = new Vector3();
+      const indices = [];
+      const vertices = [];
+      const normals = [];
+      const uvs = [];
+      for (let iy = 0; iy <= heightSegments; iy++) {
+        const verticesRow = [];
+        const v = iy / heightSegments;
+        let uOffset = 0;
+        if (iy === 0 && thetaStart === 0) {
+          uOffset = 0.5 / widthSegments;
+        } else if (iy === heightSegments && thetaEnd === Math.PI) {
+          uOffset = -0.5 / widthSegments;
+        }
+        for (let ix = 0; ix <= widthSegments; ix++) {
+          const u = ix / widthSegments;
+          vertex2.x = -radius * Math.cos(phiStart + u * phiLength) * Math.sin(thetaStart + v * thetaLength);
+          vertex2.y = radius * Math.cos(thetaStart + v * thetaLength);
+          vertex2.z = radius * Math.sin(phiStart + u * phiLength) * Math.sin(thetaStart + v * thetaLength);
+          vertices.push(vertex2.x, vertex2.y, vertex2.z);
+          normal.copy(vertex2).normalize();
+          normals.push(normal.x, normal.y, normal.z);
+          uvs.push(u + uOffset, 1 - v);
+          verticesRow.push(index++);
+        }
+        grid.push(verticesRow);
+      }
+      for (let iy = 0; iy < heightSegments; iy++) {
+        for (let ix = 0; ix < widthSegments; ix++) {
+          const a = grid[iy][ix + 1];
+          const b = grid[iy][ix];
+          const c = grid[iy + 1][ix];
+          const d = grid[iy + 1][ix + 1];
+          if (iy !== 0 || thetaStart > 0) indices.push(a, b, d);
+          if (iy !== heightSegments - 1 || thetaEnd < Math.PI) indices.push(b, c, d);
+        }
+      }
+      this.setIndex(indices);
+      this.setAttribute("position", new Float32BufferAttribute(vertices, 3));
+      this.setAttribute("normal", new Float32BufferAttribute(normals, 3));
+      this.setAttribute("uv", new Float32BufferAttribute(uvs, 2));
+    }
+    copy(source) {
+      super.copy(source);
+      this.parameters = Object.assign({}, source.parameters);
+      return this;
+    }
+    /**
+     * Factory method for creating an instance of this class from the given
+     * JSON object.
+     *
+     * @param {Object} data - A JSON object representing the serialized geometry.
+     * @return {SphereGeometry} A new instance.
+     */
+    static fromJSON(data) {
+      return new _SphereGeometry(data.radius, data.widthSegments, data.heightSegments, data.phiStart, data.phiLength, data.thetaStart, data.thetaLength);
+    }
+  };
   var MeshStandardMaterial = class extends Material {
     /**
      * Constructs a new mesh standard material.
@@ -33382,6 +33470,14 @@ void main() {
     st2.cells[key(x, z)] = { kind: "track", piece, rot };
     return { ok: true, cost };
   }
+  function removeTrain(st2, id) {
+    const i = st2.trains.findIndex((t) => t.id === id);
+    if (i < 0) return { ok: false, reason: "\uAE30\uCC28\uAC00 \uC5C6\uC2B5\uB2C8\uB2E4" };
+    st2.trains.splice(i, 1);
+    const refund = Math.round(COST.train * 0.5);
+    st2.money += refund;
+    return { ok: true, refund };
+  }
   function removeAt(st2, x, z) {
     const cur = cellAt(st2, x, z);
     if (!cur) return { ok: false };
@@ -33458,13 +33554,53 @@ void main() {
     }
     return null;
   }
+  function stationAtMine(st2, sx, sz) {
+    for (const p of PORTS) {
+      const [dx, dz] = STEP[p];
+      const n = cellAt(st2, sx + dx, sz + dz);
+      if (n && n.kind === "mine") return true;
+    }
+    return false;
+  }
+  function trackBeside(st2, sx, sz) {
+    for (const p of PORTS) {
+      const [dx, dz] = STEP[p];
+      const [tx, tz] = [sx + dx, sz + dz];
+      const t = cellAt(st2, tx, tz);
+      if (t && t.kind === "track" && (piecePorts(t.piece, t.rot) || []).includes(OPP[p])) return [tx, tz];
+    }
+    return null;
+  }
+  function minePoint(st2) {
+    const direct = connectedPoint(st2, "mine");
+    if (direct) return direct;
+    for (const [sx, sz] of findCells(st2, "station")) {
+      if (!stationAtMine(st2, sx, sz)) continue;
+      const t = trackBeside(st2, sx, sz);
+      if (t) return t;
+    }
+    return null;
+  }
+  function villagePoint(st2) {
+    const stations = findCells(st2, "station");
+    const far = stations.filter(([x, z]) => !stationAtMine(st2, x, z));
+    for (const [sx, sz] of far.length ? far : stations) {
+      const t = trackBeside(st2, sx, sz);
+      if (t) return t;
+    }
+    return null;
+  }
+  function stationLinked(st2, sx, sz) {
+    return !!trackBeside(st2, sx, sz);
+  }
   function dispatchTrain(st2) {
     const stationCell = findCells(st2, "station")[0];
     if (!stationCell) return { ok: false, reason: "\uC5ED\uC774 \uC5C6\uC2B5\uB2C8\uB2E4" };
     if (st2.money < COST.train) return { ok: false, reason: "\uC790\uAE08 \uBD80\uC871" };
-    const mine = connectedPoint(st2, "mine");
-    const station = connectedPoint(st2, "station");
-    if (!mine || !station) return { ok: false, reason: "\uD0C4\uAD11\uACFC \uC5ED\uC774 \uC120\uB85C\uB85C \uC774\uC5B4\uC838\uC57C \uD569\uB2C8\uB2E4" };
+    const mine = minePoint(st2);
+    const station = villagePoint(st2);
+    if (!station) return { ok: false, reason: "\uC5ED\uC744 \uC120\uB85C \uC606\uC5D0 \uBD99\uC5EC \uC8FC\uC138\uC694" };
+    if (!mine) return { ok: false, reason: "\uD0C4\uAD11(\uB610\uB294 \uD0C4\uAD11 \uC606 \uC5ED)\uC774 \uC120\uB85C\uB85C \uC774\uC5B4\uC838\uC57C \uD569\uB2C8\uB2E4" };
     const path = findPath(st2, station, mine);
     if (!path) return { ok: false, reason: "\uC120\uB85C\uAC00 \uC774\uC5B4\uC9C0\uC9C0 \uC54A\uC558\uC2B5\uB2C8\uB2E4" };
     st2.money -= COST.train;
@@ -33493,16 +33629,29 @@ void main() {
         else continue;
       }
       if (!tr.path.length) {
+        if (tr.stalled) {
+          const target = tr.mode === "to_mine" ? minePoint(st2) : villagePoint(st2);
+          const p = target ? findPath(st2, [tr.x, tr.z], target) : null;
+          if (p && p.length > 1) {
+            tr.path = p.slice(1);
+            tr.stalled = false;
+            events.push({ type: "resume", train: tr.id });
+          }
+          continue;
+        }
         if (tr.mode === "to_mine") {
+          const station = villagePoint(st2);
+          const path = station ? findPath(st2, [tr.x, tr.z], station) : null;
+          if (!path || path.length < 2) {
+            tr.stalled = true;
+            events.push({ type: "stall", train: tr.id });
+            continue;
+          }
           tr.cargo = 1;
           events.push({ type: "load", train: tr.id });
-          const station = connectedPoint(st2, "station");
-          const path = station ? findPath(st2, [tr.x, tr.z], station) : null;
-          if (path && path.length > 1) {
-            tr.path = path.slice(1);
-            tr.mode = "to_station";
-            tr.dwell = DWELL;
-          }
+          tr.path = path.slice(1);
+          tr.mode = "to_station";
+          tr.dwell = DWELL;
         } else {
           if (tr.cargo) {
             st2.money += REWARD * tr.cargo;
@@ -33512,13 +33661,16 @@ void main() {
             events.push({ type: "unload", train: tr.id, money: REWARD * tr.cargo });
             tr.cargo = 0;
           }
-          const mine = connectedPoint(st2, "mine");
+          const mine = minePoint(st2);
           const path = mine ? findPath(st2, [tr.x, tr.z], mine) : null;
-          if (path && path.length > 1) {
-            tr.path = path.slice(1);
-            tr.mode = "to_mine";
-            tr.dwell = DWELL;
+          if (!path || path.length < 2) {
+            tr.stalled = true;
+            events.push({ type: "stall", train: tr.id });
+            continue;
           }
+          tr.path = path.slice(1);
+          tr.mode = "to_mine";
+          tr.dwell = DWELL;
         }
         continue;
       }
@@ -33836,12 +33988,55 @@ void main() {
   seedMap(st);
   var cellWorld = (x, z) => new Vector3(x - GRID / 2 + 0.5, 0, z - GRID / 2 + 0.5);
   var worldCell = (p) => [Math.round(p.x + GRID / 2 - 0.5), Math.round(p.z + GRID / 2 - 0.5)];
+  var LINK_DOT_GEO = new SphereGeometry(0.06, 10, 8);
+  var LINK_DOT_OK = new MeshStandardMaterial({ color: 3129178, emissive: 1866296, roughness: 0.6 });
+  var LINK_DOT_NO = new MeshStandardMaterial({ color: 15769658, emissive: 9065488, roughness: 0.6 });
   var world = new Group();
   scene.add(world);
   var trainMeshes = /* @__PURE__ */ new Map();
+  var wagonMeshes = /* @__PURE__ */ new Map();
+  var trainTrail = /* @__PURE__ */ new Map();
+  function trailPush(id, x, z) {
+    let t = trainTrail.get(id);
+    if (!t) {
+      t = [];
+      trainTrail.set(id, t);
+    }
+    const last2 = t[t.length - 1];
+    if (!last2) {
+      t.push({ x, z, d: 0 });
+      return t;
+    }
+    const step = Math.hypot(x - last2.x, z - last2.z);
+    if (step < 0.02) return t;
+    t.push({ x, z, d: last2.d + step });
+    const total = t[t.length - 1].d;
+    while (t.length > 2 && total - t[0].d > 6) t.shift();
+    return t;
+  }
+  function trailPoint(id, back, fallback) {
+    const t = trainTrail.get(id);
+    if (!t || t.length < 2) return fallback;
+    const head = t[t.length - 1];
+    const want = head.d - back;
+    for (let i = t.length - 1; i > 0; i--) {
+      const a2 = t[i - 1], b2 = t[i];
+      if (b2.d >= want) {
+        const k = (b2.d - want) / (b2.d - a2.d || 1);
+        return {
+          x: b2.x + (a2.x - b2.x) * k,
+          z: b2.z + (a2.z - b2.z) * k,
+          ang: Math.atan2(b2.x - a2.x, b2.z - a2.z)
+        };
+      }
+    }
+    const a = t[0], b = t[1];
+    return { x: a.x, z: a.z, ang: Math.atan2(b.x - a.x, b.z - a.z) };
+  }
   function clearWorld() {
     while (world.children.length) world.remove(world.children[0]);
     trainMeshes = /* @__PURE__ */ new Map();
+    wagonMeshes.clear();
   }
   function addClone(src, x, z, rotY, y = 0) {
     const o = src.clone(true);
@@ -33860,6 +34055,12 @@ void main() {
         if (src) addClone(src, x, z, MathUtils.degToRad(c.rot || 0), 5e-3);
       } else if (c.kind === "station" && ASSETS.station) {
         addClone(ASSETS.station, x, z, c.rot || 0);
+        const linked = stationLinked(st, x, z);
+        const dot = new Mesh(LINK_DOT_GEO, linked ? LINK_DOT_OK : LINK_DOT_NO);
+        const cw = cellWorld(x, z);
+        dot.position.set(cw.x, 0.84, cw.z);
+        dot.name = "link-dot";
+        world.add(dot);
       } else if (c.kind === "mine" && ASSETS.mine) {
         addClone(ASSETS.mine, x, z, c.rot || 0);
       } else if (c.kind === "house" && ASSETS.house) {
@@ -33890,13 +34091,20 @@ void main() {
       world.add(o);
       if (ASSETS.wagon) {
         const wg = ASSETS.wagon.clone(true);
-        const back = tr.path.length ? -1 : 1;
-        const dirX = tr.path.length ? cellWorld(tr.path[0][0], tr.path[0][1]).x - w.x : 1;
-        const dirZ = tr.path.length ? cellWorld(tr.path[0][0], tr.path[0][1]).z - w.z : 0;
+        trailPush(tr.id, w.x, w.z);
+        let dirX = 1, dirZ = 0;
+        if (tr.path.length) {
+          const tw = cellWorld(tr.path[0][0], tr.path[0][1]);
+          dirX = tw.x - w.x;
+          dirZ = tw.z - w.z;
+        }
         const len = Math.hypot(dirX, dirZ) || 1;
-        wg.position.set(w.x - dirX / len * 1.05, 0.02, w.z - dirZ / len * 1.05);
-        wg.rotation.y = Math.atan2(dirX, dirZ) + Math.PI / 2;
+        const fallback = { x: w.x - dirX / len * 1.05, z: w.z - dirZ / len * 1.05, ang: Math.atan2(dirX, dirZ) };
+        const wp = trailPoint(tr.id, 1.05, fallback);
+        wg.position.set(wp.x, 0.02, wp.z);
+        wg.rotation.y = wp.ang + Math.PI / 2;
         world.add(wg);
+        wagonMeshes.set(tr.id, wg);
       }
       trainMeshes.set(tr.id, o);
     }
@@ -33949,6 +34157,11 @@ void main() {
   }
   function choosePiece(x, z, extra) {
     const ports = connectedPorts(x, z, extra);
+    for (const pp of ORTH) {
+      const [sx, sz] = STEP8[pp];
+      const nb = cellAt(st, x + sx, z + sz);
+      if (nb && (nb.kind === "station" || nb.kind === "mine" || nb.kind === "house") && !ports.includes(pp)) ports.push(pp);
+    }
     const orth = ports.filter((p) => ORTH.includes(p));
     const diag = ports.filter((p) => !ORTH.includes(p));
     if (orth.length >= 3) {
@@ -34238,17 +34451,47 @@ void main() {
       const r = placeTrack(st, x, z, auto.piece, auto.rot);
       if (!r.ok && !r.unchanged) toast(r.reason || "\uB193\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
     } else if (tool === "remove") {
+      const tr = st.trains.find((t) => t.x === x && t.z === z);
+      if (tr) {
+        const rr = removeTrain(st, tr.id);
+        if (rr.ok) {
+          toast("\uAE30\uCC28 \uD68C\uC218 +" + rr.refund);
+          rebuild();
+          return;
+        }
+      }
       const r = removeAt(st, x, z);
       if (!r.ok) toast(r.reason || "\uCCA0\uAC70\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
       else if (r.refund) st.money += r.refund;
       refreshAround([[x, z]]);
     } else if (tool === "station") {
-      const r = placeStation(st, x, z, 0);
+      let rot = 0, found = false;
+      for (const pp of ORTH) {
+        const [sx, sz] = STEP8[pp];
+        const nb = cellAt(st, x + sx, z + sz);
+        if (nb && nb.kind === "track") {
+          rot = { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 }[pp];
+          found = true;
+          break;
+        }
+      }
+      const r = placeStation(st, x, z, rot);
       if (!r.ok) toast(r.reason || "\uC9C0\uC744 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
-      else toast("\uC5ED \uAC74\uC124 \u2212" + r.cost);
+      else {
+        refreshAround([[x, z]]);
+        toast(stationLinked(st, x, z) ? "\uC5ED \uC5F0\uACB0\uB428! \u2212" + r.cost : "\uC5ED \uAC74\uC124 \u2212" + r.cost + " \xB7 \uC120\uB85C \uC606\uC5D0 \uBD99\uC5EC \uC8FC\uC138\uC694");
+      }
     } else if (tool === "train") {
+      const here = cellAt(st, x, z);
+      const onStation = here && here.kind === "station";
+      const onTrack = here && here.kind === "track";
+      if (!onStation && !onTrack) {
+        toast("\uC5ED\uC774\uB098 \uC120\uB85C \uC704\uB97C \uB20C\uB7EC \uC8FC\uC138\uC694");
+        return;
+      }
       const r = dispatchTrain(st);
       toast(r.ok ? "\uAE30\uCC28 \uD22C\uC785 \u2212" + r.cost : r.reason || "\uD22C\uC785\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
+      if (r.ok) setTool("view");
     }
     rebuild();
   }
@@ -34258,6 +34501,7 @@ void main() {
     last = now;
     const ev = tick(st, dt);
     if (ev.length) {
+      if (ev.some((e) => e.type === "stall")) toast("\uC120\uB85C\uAC00 \uB04A\uACA8 \uAE30\uCC28\uAC00 \uBA48\uCDC4\uC2B5\uB2C8\uB2E4");
       if (ev.some((e) => e.type === "unload")) {
         const m = ev.find((e) => e.type === "unload");
         toast("\uC11D\uD0C4 \uD558\uC5ED +" + m.money);
@@ -34269,9 +34513,25 @@ void main() {
         if (!o) continue;
         const w = trainWorld(st, tr);
         o.position.set(w.x, 0.02, w.z);
+        let dirX = 1, dirZ = 0;
         if (tr.path.length) {
           const tw = cellWorld(tr.path[0][0], tr.path[0][1]);
-          o.rotation.y = Math.atan2(tw.x - w.x, tw.z - w.z) + Math.PI / 2;
+          dirX = tw.x - w.x;
+          dirZ = tw.z - w.z;
+          o.rotation.y = Math.atan2(dirX, dirZ) + Math.PI / 2;
+        }
+        trailPush(tr.id, w.x, w.z);
+        const wg = wagonMeshes.get(tr.id);
+        if (wg) {
+          const len = Math.hypot(dirX, dirZ) || 1;
+          const fallback = { x: w.x - dirX / len * 1.05, z: w.z - dirZ / len * 1.05, ang: Math.atan2(dirX, dirZ) };
+          const wp = trailPoint(tr.id, 1.05, fallback);
+          wg.position.set(wp.x, 0.02, wp.z);
+          const target = wp.ang + Math.PI / 2;
+          let d = target - wg.rotation.y;
+          while (d > Math.PI) d -= Math.PI * 2;
+          while (d < -Math.PI) d += Math.PI * 2;
+          wg.rotation.y += d * Math.min(1, dt * 9);
         }
       }
     }
@@ -34363,6 +34623,7 @@ void main() {
     seedMap(st);
     view.follow = false;
     document.getElementById("btnFollow").classList.remove("on");
+    trainTrail.clear();
     rebuild();
     fitCamera();
     save();
@@ -34445,6 +34706,7 @@ void main() {
     reset() {
       st = newState();
       seedMap(st);
+      trainTrail.clear();
       rebuild();
     },
     setView(o = {}) {
@@ -34482,6 +34744,17 @@ void main() {
     setAhead(p, l) {
       view.aheadP = p;
       view.aheadL = l;
+      return { ...view };
+    },
+    wagonRot(id) {
+      const wg = wagonMeshes.get(id);
+      return wg ? +wg.rotation.y.toFixed(3) : null;
+    },
+    focus(x, z, dist) {
+      const w = cellWorld(x, z);
+      view.target.set(w.x, 0.3, w.z);
+      if (dist) view.dist = dist;
+      applyView();
       return { ...view };
     },
     cellAtScreenXY(cx, cy) {
