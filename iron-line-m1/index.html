@@ -33715,8 +33715,16 @@ void main() {
     const kk = a + "|" + b;
     const hit = geoCache.get(kk);
     if (hit) return hit;
-    const ang = portAngle(a, b);
     let pts;
+    if (a === b) {
+      pts = [PORT_PT[a], [0, 0], PORT_PT[a]];
+      const cum0 = [0, Math.hypot(PORT_PT[a][0], PORT_PT[a][1])];
+      cum0.push(cum0[1] * 2);
+      const g0 = { pts, cum: cum0, len: cum0[2] || 1 };
+      geoCache.set(kk, g0);
+      return g0;
+    }
+    const ang = portAngle(a, b);
     if (ang === 180) pts = [PORT_PT[a], PORT_PT[b]];
     else if (ang === 135) pts = curve45Pts(a, b);
     else if (ang === 90) pts = arcPts(a, b);
@@ -33747,19 +33755,19 @@ void main() {
   function cellPorts(tr, nx, nz, st2) {
     const exitPort = portOfStep(nx - tr.x, nz - tr.z);
     let entryPort = null;
-    const cell = st2 && st2.cells ? st2.cells[key(tr.x, tr.z)] : null;
-    if (cell && PIECES[cell.piece]) {
-      const ps = piecePorts(cell.piece, cell.rot);
-      if (ps && ps.length === 2 && ps.indexOf(exitPort) >= 0) {
-        entryPort = ps[0] === exitPort ? ps[1] : ps[0];
-        if (entryPort !== exitPort) return { entryPort, exitPort };
-      }
-    }
     if (tr.dir && (tr.dir[0] || tr.dir[1])) {
       const back = portOfStep(tr.dir[0], tr.dir[1]);
       if (back) entryPort = OPP[back];
     }
-    if (!entryPort || !exitPort || entryPort === exitPort) entryPort = exitPort ? OPP[exitPort] : null;
+    if (!entryPort || !exitPort) return { entryPort: entryPort || (exitPort ? OPP[exitPort] : null), exitPort };
+    if (entryPort === exitPort) return { entryPort, exitPort, reverse: true };
+    const cell = st2 && st2.cells ? st2.cells[key(tr.x, tr.z)] : null;
+    if (cell && PIECES[cell.piece]) {
+      const ps = piecePorts(cell.piece, cell.rot);
+      if (ps && ps.length === 2 && ps.indexOf(exitPort) >= 0 && ps.indexOf(entryPort) < 0) {
+        entryPort = ps[0] === exitPort ? ps[1] : ps[0];
+      }
+    }
     return { entryPort, exitPort };
   }
   function key(x, z) {
@@ -33807,6 +33815,18 @@ void main() {
       const s = st2.stops[id];
       if (s.x === x && s.z === z) return s;
     }
+    for (const id of Object.keys(st2.stops)) {
+      const s = st2.stops[id];
+      if (s.pair && s.pair[0] === x && s.pair[1] === z) return s;
+    }
+    return null;
+  }
+  function islandPair(st2, x, z, side) {
+    const axis = side === "NE" || side === "SW" ? [[1, -1], [-1, 1]] : side === "NW" || side === "SE" ? [[-1, -1], [1, 1]] : side === "N" || side === "S" ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
+    for (const [dx, dz] of axis) {
+      const n = cellAt(st2, x + dx, z + dz);
+      if (n && n.kind === "track") return [x + dx, z + dz];
+    }
     return null;
   }
   function placeTrack(st2, x, z, piece, rot) {
@@ -33841,10 +33861,16 @@ void main() {
     const cell = cellAt(st2, x, z);
     if (!cell || cell.kind !== "track") return { ok: false, reason: "\uBA3C\uC800 \uC120\uB85C\uB97C \uAE54\uC544 \uC8FC\uC138\uC694" };
     if (stopAt(st2, x, z)) return { ok: false, reason: "\uC774 \uCE78\uC5D0 \uC774\uBBF8 \uC815\uB958\uC7A5\uC774 \uC788\uC2B5\uB2C8\uB2E4" };
+    if (cell.piece !== "straight" && cell.piece !== "diag")
+      return { ok: false, reason: "\uC815\uB958\uC7A5\uC740 \uC9C1\uC120 \uCE78\uC5D0\uB9CC \uB193\uC744 \uC218 \uC788\uC2B5\uB2C8\uB2E4 \u2014 \uACE1\uC120\xB7\uBD84\uAE30 \uCE78\uC740 \uD53C\uD574\uC11C \uB193\uC544 \uC8FC\uC138\uC694" };
     if (st2.money < def.cost) return { ok: false, reason: "\uC790\uAE08 \uBD80\uC871" };
     st2.money -= def.cost;
     const id = "s" + st2.nextStopId++;
-    st2.stops[id] = { id, kind, x, z, side: side || autoSide(st2, x, z) };
+    const sd = side || autoSide(st2, x, z);
+    const rec = { id, kind, x, z, side: sd };
+    const pair = islandPair(st2, x, z, sd);
+    if (pair && !stopAt(st2, pair[0], pair[1])) rec.pair = pair;
+    st2.stops[id] = rec;
     return { ok: true, id, cost: def.cost, stop: st2.stops[id] };
   }
   function autoSide(st2, x, z) {
@@ -33909,17 +33935,17 @@ void main() {
     }
     return out;
   }
-  function findPath(st2, from, to, penalty, weight, hard) {
+  function findPath(st2, from, to, penalty, weight, hard, din0) {
     if (!from || !to) return null;
     const start = key(from[0], from[1]);
     const goal = key(to[0], to[1]);
     if (!cellAt(st2, from[0], from[1]) || !cellAt(st2, to[0], to[1])) return null;
     if (start === goal) return [from];
     const SKEY = (k, din) => k + (din ? "|" + din : "");
-    const dist = /* @__PURE__ */ new Map([[SKEY(start, null), 0]]);
+    const dist = /* @__PURE__ */ new Map([[SKEY(start, din0 || null), 0]]);
     const prev = /* @__PURE__ */ new Map();
     const seen = /* @__PURE__ */ new Set();
-    const open = [[0, from, null]];
+    const open = [[0, from, din0 || null]];
     while (open.length) {
       open.sort((a, b) => a[0] - b[0]);
       const [d, cur, din] = open.shift();
@@ -33980,16 +34006,22 @@ void main() {
     const path = [];
     const used = /* @__PURE__ */ new Set();
     let prevEnd = avoidCell || null;
+    let dinCarry = null;
     for (let i = 0; i < cells.length; i++) {
       const a = cells[(startIdx + i) % cells.length];
       const b = cells[(startIdx + i + 1) % cells.length];
       const pen = new Set(used);
       const hard = prevEnd ? key(prevEnd[0], prevEnd[1]) : null;
-      const leg = findPath(st2, a, b, pen.size ? pen : null, 6, hard);
+      let leg = findPath(st2, a, b, pen.size ? pen : null, 6, hard, dinCarry);
+      if (!leg && dinCarry) leg = findPath(st2, a, b, pen.size ? pen : null, 6, hard, null);
       if (!leg) return null;
       for (const c of leg.slice(1)) {
         path.push(c);
         used.add(key(c[0], c[1]));
+      }
+      if (leg.length >= 2) {
+        const p0 = leg[leg.length - 2], p1 = leg[leg.length - 1];
+        dinCarry = p1[0] - p0[0] + "," + (p1[1] - p0[1]);
       }
       prevEnd = leg[leg.length - 1];
     }
@@ -35079,14 +35111,8 @@ void main() {
     for (const id of Object.keys(st.stops || {})) {
       const sp = st.stops[id];
       let islandDir = null;
-      if (sp.kind === "station") {
-        const axis = sp.side === "NE" || sp.side === "SW" ? [[1, -1], [-1, 1]] : sp.side === "NW" || sp.side === "SE" ? [[-1, -1], [1, 1]] : sp.side === "N" || sp.side === "S" ? [[0, -1], [0, 1]] : [[-1, 0], [1, 0]];
-        for (const [dx, dz] of axis) {
-          if (cellAt(st, sp.x + dx, sp.z + dz)) {
-            islandDir = [dx, dz];
-            break;
-          }
-        }
+      if (sp.kind === "station" && sp.pair) {
+        islandDir = [sp.pair[0] - sp.x, sp.pair[1] - sp.z];
       }
       const platform = sp.kind === "station" ? islandDir && ASSETS.stationIsland || ASSETS.stationSide || ASSETS.station : null;
       const asset = platform || (sp.kind === "mine" ? ASSETS.mine : ASSETS.house);
@@ -35121,7 +35147,8 @@ void main() {
       world.add(o);
       const mk = stopMarkerSprite(sp.kind);
       const blen = Math.abs(d[0]) + Math.abs(d[1]) === 2 ? Math.SQRT1_2 : 1;
-      const bx = platform ? d[0] * 0.34 * blen : 0, bz = platform ? d[1] * 0.34 * blen : 0;
+      const mdir = islandDir || d, mlen = Math.abs(mdir[0]) + Math.abs(mdir[1]) === 2 ? Math.SQRT1_2 : 1;
+      const bx = platform ? mdir[0] * 0.34 * mlen : 0, bz = platform ? mdir[1] * 0.34 * mlen : 0;
       mk.position.set(cw.x + bx, platform ? 1.18 : 0.85, cw.z + bz);
       mk.name = "stop-dot";
       world.add(mk);
@@ -35458,6 +35485,29 @@ void main() {
     const c = st.cells[x + "," + z];
     return c ? JSON.parse(JSON.stringify(c)) : null;
   }
+  function tightUTurnCells() {
+    const out = /* @__PURE__ */ new Set();
+    for (const k of Object.keys(st.cells)) {
+      const c = st.cells[k];
+      if (!c || c.kind !== "track") continue;
+      const ps = piecePorts(c.piece, c.rot) || [];
+      if (ps.length !== 2) continue;
+      const [x, z] = k.split(",").map(Number);
+      for (const p of ps) {
+        const nx = x + STEP8[p][0], nz = z + STEP8[p][1];
+        const n = cellAt(st, nx, nz);
+        if (!n || n.kind !== "track") continue;
+        const np = piecePorts(n.piece, n.rot) || [];
+        if (np.length !== 2 || np.indexOf(OPP8[p]) < 0) continue;
+        const o1 = ps.find((q) => q !== p), o2 = np.find((q) => q !== OPP8[p]);
+        if (o1 && o2 && o1 === o2) {
+          out.add(k);
+          out.add(nx + "," + nz);
+        }
+      }
+    }
+    return [...out];
+  }
   function warnTightUTurn() {
     for (const k of Object.keys(st.cells)) {
       const c = st.cells[k];
@@ -35518,7 +35568,10 @@ void main() {
     return null;
   }
   function placePath(cells) {
-    let placed = 0, failed = 0;
+    let placed = 0, failed = 0, specificToast = false;
+    const snapAll = JSON.stringify(st.cells);
+    const moneyAll = st.money;
+    const utAll = new Set(tightUTurnCells());
     const forced = [];
     const firstKey = cells.length ? cells[0][0] + "," + cells[0][1] : "";
     for (let i = 0; i < cells.length; i++) {
@@ -35556,17 +35609,24 @@ void main() {
         placed++;
       } else failed++;
     }
-    const snap2 = JSON.stringify(st.cells);
     for (const [fx, fz, fp] of forced) upgradeCell(fx, fz, fp);
     refreshAround(cells);
     settleTracks();
     warnTightUTurn();
     if (anyDiagCross()) {
-      st.cells = JSON.parse(snap2);
+      st.cells = JSON.parse(snapAll);
+      st.money = moneyAll;
       toast("\uB300\uAC01\uC120\uC740 \uBAA8\uC11C\uB9AC\uC5D0\uC11C \uAD50\uCC28\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4 \u2014 \uD55C \uCE78 \uB744\uC6CC \uC8FC\uC138\uC694");
       failed = Math.max(failed, 1);
+      specificToast = true;
+    } else if (tightUTurnCells().some((k) => !utAll.has(k))) {
+      st.cells = JSON.parse(snapAll);
+      st.money = moneyAll;
+      toast("1\uCE78 \uD3ED U\uD134\uC740 \uCC28\uB7C9\uC774 \uD06C\uAC8C \uAEBE\uC785\uB2C8\uB2E4 \u2014 \uD55C \uCE78 \uC774\uC0C1 \uBC8C\uB824 \uC8FC\uC138\uC694");
+      failed = Math.max(failed, 1);
+      specificToast = true;
     }
-    if (failed) toast(failed + "\uCE78\uC744 \uB193\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4");
+    if (failed && !specificToast) toast(failed + "\uCE78\uC744 \uB193\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4");
     rebuild();
     return { placed, failed };
   }
@@ -35706,6 +35766,7 @@ void main() {
     const [x, z] = cell;
     if (tool === "track") {
       const prevCell = snapCell(x, z);
+      const snapPre = JSON.stringify(st.cells), utPre = new Set(tightUTurnCells()), moneyPre = st.money;
       const extra = [], forced = [];
       for (const pp of ORTH2) {
         const [sx, sz] = STEP8[pp];
@@ -35727,15 +35788,23 @@ void main() {
           rebuild();
           return;
         }
-        const snap = JSON.stringify(st.cells), spent = r.cost || COST.track;
+        const snap = snapPre;
+        const utBefore = utPre;
         for (const [fx, fz, fp] of forced) upgradeCell(fx, fz, fp);
         refreshAround([[x, z]]);
         settleTracks();
         warnTightUTurn();
         if (anyDiagCross()) {
           st.cells = JSON.parse(snap);
-          st.money += spent;
+          st.money = moneyPre;
           toast("\uB300\uAC01\uC120\uC740 \uBAA8\uC11C\uB9AC\uC5D0\uC11C \uAD50\uCC28\uD560 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4 \u2014 \uD55C \uCE78 \uB744\uC6CC \uC8FC\uC138\uC694");
+          rebuild();
+          return;
+        }
+        if (tightUTurnCells().some((k) => !utBefore.has(k))) {
+          st.cells = JSON.parse(snap);
+          st.money = moneyPre;
+          toast("1\uCE78 \uD3ED U\uD134\uC740 \uCC28\uB7C9\uC774 \uD06C\uAC8C \uAEBE\uC785\uB2C8\uB2E4 \u2014 \uD55C \uCE78 \uC774\uC0C1 \uBC8C\uB824 \uC8FC\uC138\uC694");
           rebuild();
           return;
         }
