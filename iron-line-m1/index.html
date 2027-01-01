@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no" />
-<title>IRON LINE TYCOON · M1</title>
+<title>IRON LINE TYCOON · M2</title>
 <style>
   :root { --ink:#22303c; --panel:rgba(255,255,255,.94); --line:#c8d6df; --accent:#D96C3D; --ok:#3d7a4f; }
   * { box-sizing:border-box; -webkit-tap-highlight-color:transparent; }
@@ -14,11 +14,11 @@
     padding:8px 10px; border-radius:12px; background:var(--panel); border:1px solid var(--line);
     font-size:13px; font-weight:700; box-shadow:0 2px 10px rgba(20,40,60,.10); }
   #hud .item { display:flex; gap:4px; align-items:baseline; white-space:nowrap; }
-  #hud .k { font-size:10px; font-weight:600; color:#6b7d8a; }
+  #hud .k { font-size:10px; font-weight:700; color:#4f6677; }
   #hud #money { font-size:19px; font-weight:800; color:#1f3b4d; letter-spacing:-.2px; }
   #hud #money::after { content:'냥'; font-size:10px; font-weight:700; color:#6b7d8a; margin-left:3px; }
-  #hud .item .v { font-size:12px; font-weight:700; color:#3d5566; }
-  #hud button.dev { font-size:10px; font-weight:600; color:#8a9aa6; background:#f4f7f9; border-color:#dde5ea; padding:5px 7px; }
+  #hud .item .v { font-size:12px; font-weight:800; color:#2b4353; }
+  #hud button.dev { font-size:10px; font-weight:700; color:#46596a; background:#fff; border-color:#c9d6de; padding:5px 7px; }
   #hud .grow { flex:1; }
   #hud button { appearance:none; border:1px solid var(--line); background:#fff; color:var(--ink);
     font-size:11px; font-weight:700; padding:6px 8px; border-radius:8px; cursor:pointer; white-space:nowrap; }
@@ -33620,10 +33620,10 @@ void main() {
     return x + "," + z;
   }
   var STOP_KINDS = {
-    station: { name: "\uC5ED", cost: 150, accepts: [], produces: null, demand: 0 },
-    mine: { name: "\uD0C4\uAD11", cost: 120, accepts: [], produces: "coal", demand: 0 },
-    refinery: { name: "\uC81C\uCCA0\uC18C", cost: 200, accepts: ["coal"], produces: "steel", demand: 0 },
-    city: { name: "\uB3C4\uC2DC", cost: 180, accepts: ["coal", "steel"], produces: null, demand: 1 }
+    station: { name: "\uC5ED", cost: 150, accepts: [], produces: null, demand: 0, paxAccepts: true, paxDemand: 3 },
+    mine: { name: "\uD0C4\uAD11", cost: 120, accepts: [], produces: "coal", demand: 0, paxAccepts: false, paxDemand: 0 },
+    refinery: { name: "\uC81C\uCCA0\uC18C", cost: 200, accepts: ["coal"], produces: "steel", demand: 0, paxAccepts: false, paxDemand: 0 },
+    city: { name: "\uB3C4\uC2DC", cost: 180, accepts: ["coal", "steel"], produces: null, demand: 1, paxAccepts: true, paxDemand: 3 }
   };
   var COST = { track: 10, train: 200 };
   var REWARD = { coal: 20, steel: 45 };
@@ -33756,7 +33756,7 @@ void main() {
     }
     return out;
   }
-  function findPath(st2, from, to, penalty) {
+  function findPath(st2, from, to, penalty, weight, hard) {
     if (!from || !to) return null;
     const start = key(from[0], from[1]);
     const goal = key(to[0], to[1]);
@@ -33784,7 +33784,7 @@ void main() {
       for (const nb of neighborsOf(st2, cur[0], cur[1])) {
         const nk = key(nb[0], nb[1]);
         if (seen.has(nk)) continue;
-        const w = 1 + (penalty && penalty.has(nk) && nk !== goal ? 6 : 0);
+        const w = 1 + (hard && ck === start && nk === hard ? 60 : 0) + (penalty && penalty.has(nk) && nk !== goal ? weight || 6 : 0);
         const nd = d + w;
         if (!dist.has(nk) || nd < dist.get(nk)) {
           dist.set(nk, nd);
@@ -33795,7 +33795,7 @@ void main() {
     }
     return null;
   }
-  function routeLoopPath(st2, route, fromCell) {
+  function routeLoopPath(st2, route, fromCell, avoidCell) {
     const cells = route.stops.map((id) => {
       const s = st2.stops[id];
       return s ? [s.x, s.z] : null;
@@ -33814,15 +33814,19 @@ void main() {
     }
     const path = [];
     const used = /* @__PURE__ */ new Set();
+    let prevEnd = avoidCell || null;
     for (let i = 0; i < cells.length; i++) {
       const a = cells[(startIdx + i) % cells.length];
       const b = cells[(startIdx + i + 1) % cells.length];
-      const leg = findPath(st2, a, b, used.size ? used : null);
+      const pen = new Set(used);
+      const hard = prevEnd ? key(prevEnd[0], prevEnd[1]) : null;
+      const leg = findPath(st2, a, b, pen.size ? pen : null, 6, hard);
       if (!leg) return null;
       for (const c of leg.slice(1)) {
         path.push(c);
         used.add(key(c[0], c[1]));
       }
+      prevEnd = leg[leg.length - 1];
     }
     return path;
   }
@@ -33892,7 +33896,12 @@ void main() {
         const k = key(x, z);
         if (!out.blockOf.has(k)) out.blockOf.set(k, idx);
       }
-      out.count = idx + 1;
+      if (out.cycle && idx > 0) {
+        for (const [k, v] of out.blockOf) if (v === idx) out.blockOf.set(k, 0);
+        out.count = idx;
+      } else {
+        out.count = idx + 1;
+      }
     }
     _blkCache.set(route.id, out);
     return out;
@@ -33993,10 +34002,22 @@ void main() {
     st2.trains.splice(i, 1);
     return { ok: true, refund: COST.train };
   }
+  function routeCanEarn(st2, route) {
+    if (!route) return true;
+    return route.stops.some((id) => {
+      const sp = st2.stops[id], def = sp && STOP_KINDS[sp.kind];
+      if (!def) return false;
+      return route.type === "freight" ? !!(def.produces || def.accepts && def.accepts.length) : !!(def.paxAccepts || def.paxDemand > 0);
+    });
+  }
   function handleStop(st2, tr, stop, events) {
     const route = st2.routes[tr.routeId];
     const def = STOP_KINDS[stop.kind];
     if (!def) return;
+    if (route && !tr.noIncomeWarned && !routeCanEarn(st2, route)) {
+      tr.noIncomeWarned = true;
+      events.push({ type: "no_income", train: tr.id, route: route.id, routeType: route.type });
+    }
     if (route.type === "freight") {
       let earned = 0;
       if (tr.cargo && def.accepts.includes(tr.cargo)) {
@@ -34014,7 +34035,7 @@ void main() {
       }
     } else {
       let earned = 0;
-      if (tr.pax > 0 && def.accepts.length) {
+      if (tr.pax > 0 && def.paxAccepts) {
         earned = tr.pax * PAX_FARE;
         st2.money += earned;
         st2.paxTotal += tr.pax;
@@ -34022,8 +34043,8 @@ void main() {
         events.push({ type: "unload_pax", train: tr.id, pax: tr.pax, money: earned, stop: stop.id });
         tr.pax = 0;
       }
-      if (def.demand > 0 && tr.pax === 0) {
-        tr.pax = 3;
+      if (def.paxDemand > 0 && tr.pax === 0) {
+        tr.pax = def.paxDemand;
         events.push({ type: "load_pax", train: tr.id, pax: tr.pax, stop: stop.id });
       }
     }
@@ -34067,7 +34088,8 @@ void main() {
           events.push({ type: "stall", train: tr.id });
           continue;
         }
-        const next = routeLoopPath(st2, route2, [tr.x, tr.z]);
+        const cameFrom = tr.hist && tr.hist[0] ? tr.hist[0].split(",").map(Number) : null;
+        const next = routeLoopPath(st2, route2, [tr.x, tr.z], cameFrom);
         if (!next || !next.length) {
           tr.stalled = true;
           events.push({ type: "stall", train: tr.id });
@@ -34126,7 +34148,37 @@ void main() {
     if (!tr.path.length || tr.dwell > 0) return { x: cx, z: cz };
     const [nx, nz] = tr.path[0];
     const tx = nx - GRID / 2 + 0.5, tz = nz - GRID / 2 + 0.5;
-    return { x: cx + (tx - cx) * tr.t, z: cz + (tz - cz) * tr.t };
+    const t = Math.max(0, Math.min(1, tr.t || 0));
+    const lx = cx + (tx - cx) * t, lz = cz + (tz - cz) * t;
+    const cur = cellAt(st2, tr.x, tr.z);
+    if (cur && cur.kind === "track" && cur.piece === "curve90") {
+      const ports = piecePorts(cur.piece, cur.rot) || [];
+      if (ports.length === 2) {
+        const dv = (p) => STEP[p];
+        const dirNext = [Math.sign(nx - tr.x), Math.sign(nz - tr.z)];
+        let ei = -1;
+        for (let i = 0; i < 2; i++) {
+          const d = dv(ports[i]);
+          if (d[0] === dirNext[0] && d[1] === dirNext[1]) ei = i;
+        }
+        if (ei >= 0) {
+          const ex = dv(ports[ei]), en = dv(ports[1 - ei]);
+          const ax = cx + 0.5 * en[0], az = cz + 0.5 * en[1];
+          const bx = cx + 0.5 * ex[0], bz = cz + 0.5 * ex[1];
+          const ox = ax + bx - cx, oz = az + bz - cz;
+          const a1 = Math.atan2(az - oz, ax - ox);
+          const a2 = Math.atan2(bz - oz, bx - ox);
+          let d = a2 - a1;
+          while (d > Math.PI) d -= Math.PI * 2;
+          while (d < -Math.PI) d += Math.PI * 2;
+          const ang = a1 + d * t;
+          const rx = ox + 0.5 * Math.cos(ang), rz = oz + 0.5 * Math.sin(ang);
+          const w = Math.sin(Math.PI * t) * 0.85;
+          return { x: lx * (1 - w) + rx * w, z: lz * (1 - w) + rz * w };
+        }
+      }
+    }
+    return { x: lx, z: lz };
   }
   function serialize(st2) {
     return JSON.parse(JSON.stringify({
@@ -34343,16 +34395,26 @@ void main() {
     updateStopSpriteScale();
   }
   function fitCamera() {
-    const box = new Box3();
-    world.updateMatrixWorld(true);
-    let any = false;
-    world.traverse((o) => {
-      if (o.isMesh && o.name !== "prop-tree") {
-        box.expandByObject(o);
-        any = true;
-      }
-    });
-    if (!any) box.setFromCenterAndSize(new Vector3(0, 0, 0), new Vector3(8, 1, 6));
+    let box = null;
+    const pts = [];
+    for (const k of Object.keys(st.cells)) {
+      const [x, z] = k.split(",").map(Number);
+      pts.push([x, z]);
+    }
+    for (const id of Object.keys(st.stops)) {
+      const sp = st.stops[id];
+      pts.push([sp.x, sp.z]);
+    }
+    if (pts.length) {
+      const xs = pts.map((p) => p[0]), zs = pts.map((p) => p[1]);
+      const m = 1.2;
+      box = new Box3(
+        new Vector3(Math.min(...xs) - m - GRID / 2 + 0.5, 0, Math.min(...zs) - m - GRID / 2 + 0.5),
+        new Vector3(Math.max(...xs) + m - GRID / 2 + 0.5, 0.7, Math.max(...zs) + m - GRID / 2 + 0.5)
+      );
+    } else {
+      box = new Box3().setFromCenterAndSize(new Vector3(0, 0, 0), new Vector3(8, 1, 6));
+    }
     const size = box.getSize(new Vector3());
     const center = box.getCenter(new Vector3());
     const pitch = MathUtils.degToRad(view.pitch);
@@ -34360,7 +34422,7 @@ void main() {
     const worldH = worldW * Math.sin(pitch) + size.y * Math.cos(pitch);
     const aspect2 = canvas.clientWidth / canvas.clientHeight;
     const portrait = aspect2 < 1;
-    const fill = portrait ? 0.86 : 0.95;
+    const fill = portrait ? 0.92 : 0.99;
     const vFov = MathUtils.degToRad(view.fov);
     const hFov = 2 * Math.atan(Math.tan(vFov / 2) * aspect2);
     view.target.set(center.x, Math.max(0.2, center.y * 0.6), center.z);
@@ -34470,7 +34532,7 @@ void main() {
   var cellWorld = (x, z) => new Vector3(x - GRID / 2 + 0.5, 0, z - GRID / 2 + 0.5);
   var worldCell = (p) => [Math.round(p.x + GRID / 2 - 0.5), Math.round(p.z + GRID / 2 - 0.5)];
   var TRAIN_SCALE = 0.6;
-  var WAGON_GAP = 0.78;
+  var WAGON_GAP = 0.95;
   var STOP_SIDE_OFFSET = 0.6;
   var LINK_DOT_GEO = new SphereGeometry(0.06, 10, 8);
   var LINK_DOT_OK = new MeshStandardMaterial({ color: 3129178, emissive: 1866296, roughness: 0.6 });
@@ -34507,6 +34569,35 @@ void main() {
     g.arc(S / 2, S / 2, 29, 0, Math.PI * 2);
     g.fillStyle = stopKindColor(kind);
     g.fill();
+    g.save();
+    g.translate(S / 2, S / 2);
+    g.fillStyle = "rgba(255,255,255,0.95)";
+    if (kind === "station") {
+      g.beginPath();
+      g.roundRect(-13, -11, 26, 17, 4);
+      g.fill();
+      g.fillStyle = stopKindColor(kind);
+      g.fillRect(-8, -7, 6, 6);
+      g.fillRect(2, -7, 6, 6);
+      g.fillStyle = "rgba(255,255,255,0.95)";
+      g.fillRect(-11, 8, 22, 3);
+    } else if (kind === "mine") {
+      g.beginPath();
+      g.moveTo(-14, 10);
+      g.lineTo(0, -12);
+      g.lineTo(14, 10);
+      g.closePath();
+      g.fill();
+    } else if (kind === "refinery") {
+      g.fillRect(-13, -4, 8, 14);
+      g.fillRect(-2, -12, 8, 22);
+      g.fillRect(8, -7, 6, 17);
+    } else if (kind === "city") {
+      g.fillRect(-13, -2, 8, 12);
+      g.fillRect(-3, -12, 8, 22);
+      g.fillRect(7, -6, 7, 16);
+    }
+    g.restore();
     const t = new CanvasTexture(c);
     t.colorSpace = SRGBColorSpace;
     t.anisotropy = 4;
@@ -34603,7 +34694,32 @@ void main() {
   scene.add(world);
   var trainMeshes = /* @__PURE__ */ new Map();
   var wagonMeshes = /* @__PURE__ */ new Map();
+  var _contactTex = null;
+  function contactShadowTexture() {
+    if (_contactTex) return _contactTex;
+    const S = 128, c = document.createElement("canvas");
+    c.width = c.height = S;
+    const g = c.getContext("2d");
+    const gr = g.createRadialGradient(S / 2, S / 2, 6, S / 2, S / 2, S / 2);
+    gr.addColorStop(0, "rgba(24,34,20,0.42)");
+    gr.addColorStop(0.55, "rgba(24,34,20,0.22)");
+    gr.addColorStop(1, "rgba(24,34,20,0)");
+    g.fillStyle = gr;
+    g.beginPath();
+    g.ellipse(S / 2, S / 2, S / 2, S / 2 * 0.62, 0, 0, Math.PI * 2);
+    g.fill();
+    _contactTex = new CanvasTexture(c);
+    return _contactTex;
+  }
+  function contactShadow(size) {
+    const sp = new Sprite(new SpriteMaterial({ map: contactShadowTexture(), transparent: true, depthWrite: false }));
+    sp.scale.set(size, size * 0.7, 1);
+    sp.position.y = 4e-3;
+    sp.renderOrder = 2;
+    return sp;
+  }
   var trainTrail = /* @__PURE__ */ new Map();
+  var lastPosMap = /* @__PURE__ */ new Map();
   var lastDirMap = /* @__PURE__ */ new Map();
   function trailPush(id, x, z) {
     let t = trainTrail.get(id);
@@ -34625,22 +34741,23 @@ void main() {
   }
   function trailPoint(id, back, fallback) {
     const t = trainTrail.get(id);
-    if (!t || t.length < 2) return fallback;
+    const miss = { x: fallback.x, z: fallback.z, ang: fallback.ang, ok: false };
+    if (!t || t.length < 2) return miss;
     const head = t[t.length - 1];
     const want = head.d - back;
     for (let i = t.length - 1; i > 0; i--) {
-      const a2 = t[i - 1], b2 = t[i];
-      if (b2.d >= want) {
-        const k = (b2.d - want) / (b2.d - a2.d || 1);
+      const a = t[i - 1], b = t[i];
+      if (a.d <= want) {
+        const k = (b.d - want) / (b.d - a.d || 1);
         return {
-          x: b2.x + (a2.x - b2.x) * k,
-          z: b2.z + (a2.z - b2.z) * k,
-          ang: Math.atan2(b2.x - a2.x, b2.z - a2.z)
+          x: b.x + (a.x - b.x) * k,
+          z: b.z + (a.z - b.z) * k,
+          ang: Math.atan2(b.x - a.x, b.z - a.z),
+          ok: true
         };
       }
     }
-    const a = t[0], b = t[1];
-    return { x: a.x, z: a.z, ang: Math.atan2(b.x - a.x, b.z - a.z) };
+    return miss;
   }
   function clearWorld() {
     while (world.children.length) world.remove(world.children[0]);
@@ -34709,14 +34826,15 @@ void main() {
       o.name = "stop-" + sp.kind;
       world.add(o);
       const mk = stopMarkerSprite(sp.kind);
-      mk.position.set(cw.x, platform ? 1.18 : 0.85, cw.z);
+      const bx = platform ? d[0] * 0.34 : 0, bz = platform ? d[1] * 0.34 : 0;
+      mk.position.set(cw.x + bx, platform ? 1.18 : 0.85, cw.z + bz);
       mk.name = "stop-dot";
       world.add(mk);
       stopSprites.push({ sp: mk, kind: "mark" });
       const nums = (stopRoutes[sp.id] || []).slice().sort((a, b) => a - b);
       const kindName = (STOP_KINDS[sp.kind] || {}).name || sp.kind;
       const lb = stopLabelSprite(nums, kindName);
-      lb.position.set(cw.x, platform ? 1.78 : 1.62, cw.z);
+      lb.position.set(cw.x + bx, platform ? 1.78 : 1.62, cw.z + bz);
       lb.name = "stop-label";
       world.add(lb);
       stopSprites.push({ sp: lb, kind: "label" });
@@ -34749,6 +34867,7 @@ void main() {
       } else if (tr.dir) {
         o.rotation.y = Math.atan2(tr.dir[0], tr.dir[1]) + Math.PI / 2 + Math.PI;
       }
+      o.add(contactShadow(2.4));
       world.add(o);
       if (ASSETS.wagon) {
         const wg = ASSETS.wagon.clone(true);
@@ -34766,7 +34885,9 @@ void main() {
         const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
         const wp = trailPoint(tr.id, WAGON_GAP, fallback);
         wg.position.set(wp.x, 0.02, wp.z);
+        wg.visible = wp.ok !== false && Math.hypot(wp.x - w.x, wp.z - w.z) > 0.25;
         wg.rotation.y = wp.ang + Math.PI / 2;
+        wg.add(contactShadow(2.2));
         world.add(wg);
         wagonMeshes.set(tr.id, wg);
       }
@@ -34845,6 +34966,14 @@ void main() {
       routeDraft = [];
       routeMade = false;
       toast("\uB178\uC120 " + routeNo(r.id) + " \uC644\uC131 (" + (routeType === "passenger" ? "\uC5EC\uAC1D" : "\uD654\uBB3C") + ", " + r.route.stops.length + "\uACF3)");
+      {
+        const fits = r.route.stops.some((id) => {
+          const sp = st.stops[id], def = sp && STOP_KINDS[sp.kind];
+          if (!def) return false;
+          return routeType === "freight" ? !!(def.produces || def.accepts && def.accepts.length) : !!(def.paxAccepts || def.paxDemand > 0);
+        });
+        if (!fits) setTimeout(() => toast(routeType === "freight" ? "\uC774 \uB178\uC120\uC5D4 \uD654\uBB3C \uC815\uB958\uC7A5\uC774 \uC5C6\uC2B5\uB2C8\uB2E4 \u2014 \uC5EC\uAC1D\uC73C\uB85C \uBC14\uAFB8\uBA74 \uC6B4\uC784\uC744 \uBC1B\uC2B5\uB2C8\uB2E4" : "\uC774 \uB178\uC120\uC5D4 \uC5EC\uAC1D \uC815\uB958\uC7A5\uC774 \uC5C6\uC2B5\uB2C8\uB2E4 \u2014 \uC5ED\xB7\uB3C4\uC2DC\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4"), 2400);
+      }
       rebuild();
     } else toast(r.reason || "\uB178\uC120\uC744 \uB9CC\uB4E4 \uC218 \uC5C6\uC2B5\uB2C8\uB2E4");
     paintToolbar();
@@ -34988,6 +35117,27 @@ void main() {
       }
     }
   }
+  function warnTightUTurn() {
+    for (const k of Object.keys(st.cells)) {
+      const c = st.cells[k];
+      if (!c || c.kind !== "track") continue;
+      if (c.piece !== "junction" && c.piece !== "junctionM") continue;
+      const [x, z] = k.split(",").map(Number);
+      const nb = [];
+      for (const p of PORTS) {
+        const [dx, dz] = STEP8[p];
+        const n = cellAt(st, x + dx, z + dz);
+        if (n && n.kind === "track") nb.push([x + dx, z + dz]);
+      }
+      for (let i = 0; i < nb.length; i++) for (let j = i + 1; j < nb.length; j++) {
+        if (Math.abs(nb[i][0] - nb[j][0]) + Math.abs(nb[i][1] - nb[j][1]) === 1) {
+          toast("1\uCE78 \uD3ED U\uD134\uC740 \uC120\uB85C \uC870\uAC01\uC774 \uACB9\uCE69\uB2C8\uB2E4 \u2014 \uD55C \uCE78 \uB354 \uBC8C\uB824 \uC8FC\uC138\uC694");
+          return true;
+        }
+      }
+    }
+    return false;
+  }
   function autoPiece(x, z) {
     const entries = [];
     for (const p of PORTS) {
@@ -35026,6 +35176,7 @@ void main() {
   function placePath(cells) {
     let placed = 0, failed = 0;
     const forced = [];
+    const firstKey = cells.length ? cells[0][0] + "," + cells[0][1] : "";
     for (let i = 0; i < cells.length; i++) {
       const c = cells[i];
       const ports = [];
@@ -35037,11 +35188,12 @@ void main() {
           if (pp === ports[0]) continue;
           const [sx, sz] = STEP8[pp];
           const nb = cellAt(st, c[0] + sx, c[1] + sz);
-          if (nb && nb.kind === "track") {
-            side = pp;
-            forced.push([c[0] + sx, c[1] + sz, OPP8[pp]]);
-            break;
-          }
+          if (!nb || nb.kind !== "track") continue;
+          const nk = c[0] + sx + "," + (c[1] + sz);
+          if (!(i === 0 || nk === firstKey)) continue;
+          side = pp;
+          forced.push([c[0] + sx, c[1] + sz, OPP8[pp]]);
+          break;
         }
         ports.push(side || OPP8[ports[0]]);
       }
@@ -35053,6 +35205,7 @@ void main() {
     for (const [fx, fz, fp] of forced) upgradeCell(fx, fz, fp);
     refreshAround(cells);
     settleTracks();
+    warnTightUTurn();
     if (failed) toast(failed + "\uCE78\uC744 \uB193\uC9C0 \uBABB\uD588\uC2B5\uB2C8\uB2E4");
     rebuild();
     return { placed, failed };
@@ -35208,6 +35361,7 @@ void main() {
         for (const [fx, fz, fp] of forced) upgradeCell(fx, fz, fp);
         refreshAround([[x, z]]);
         settleTracks();
+        warnTightUTurn();
       }
     } else if (tool === "diag") {
       const auto = autoDiag(x, z);
@@ -35272,6 +35426,14 @@ void main() {
         const m = ev.find((e) => e.type === "unload");
         toast("\uC11D\uD0C4 \uD558\uC5ED +" + m.money);
       }
+      if (ev.some((e) => e.type === "unload_pax")) {
+        const m = ev.find((e) => e.type === "unload_pax");
+        toast("\uC5EC\uAC1D \uC6B4\uC784 +" + m.money + " (" + m.pax + "\uBA85)");
+      }
+      if (ev.some((e) => e.type === "no_income")) {
+        const m = ev.find((e) => e.type === "no_income");
+        toast(m.routeType === "freight" ? "\uC774 \uB178\uC120\uC740 \uC218\uC775\uC774 \uC5C6\uC2B5\uB2C8\uB2E4 \u2014 \uC5EC\uAC1D\uC73C\uB85C \uBC14\uAFB8\uBA74 \uC6B4\uC784\uC744 \uBC1B\uC2B5\uB2C8\uB2E4" : "\uC774 \uB178\uC120\uC740 \uC218\uC775\uC774 \uC5C6\uC2B5\uB2C8\uB2E4 \u2014 \uC5ED\xB7\uB3C4\uC2DC\uAC00 \uD544\uC694\uD569\uB2C8\uB2E4");
+      }
       rebuild();
     } else if (st.trains.length) {
       for (const tr of st.trains) {
@@ -35288,12 +35450,18 @@ void main() {
           const tw = cellWorld(tr.path[0][0], tr.path[0][1]);
           dirX = tw.x - w.x;
           dirZ = tw.z - w.z;
-          o.rotation.y = Math.atan2(dirX, dirZ) + Math.PI / 2 + Math.PI;
+          const lp = lastPosMap.get(tr.id);
+          let hx = dirX, hz = dirZ;
+          if (lp) {
+            const mx = w.x - lp.x, mz = w.z - lp.z;
+            if (Math.hypot(mx, mz) > 4e-3) {
+              hx = mx;
+              hz = mz;
+            }
+          }
+          o.rotation.y = Math.atan2(hx, hz) + Math.PI / 2 + Math.PI;
         }
-        const fx = Math.sign(dirX), fz = Math.sign(dirZ);
-        const prevDir = lastDirMap.get(tr.id);
-        if (prevDir && prevDir[0] * fx + prevDir[1] * fz < 0) trainTrail.delete(tr.id);
-        lastDirMap.set(tr.id, [fx, fz]);
+        lastPosMap.set(tr.id, { x: w.x, z: w.z });
         trailPush(tr.id, w.x, w.z);
         const wg = wagonMeshes.get(tr.id);
         if (wg) {
@@ -35301,11 +35469,12 @@ void main() {
           const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
           const wp = trailPoint(tr.id, WAGON_GAP, fallback);
           wg.position.set(wp.x, 0.02, wp.z);
+          wg.visible = wp.ok !== false && Math.hypot(wp.x - w.x, wp.z - w.z) > 0.25;
           const target = wp.ang + Math.PI / 2;
           let d = target - wg.rotation.y;
           while (d > Math.PI) d -= Math.PI * 2;
           while (d < -Math.PI) d += Math.PI * 2;
-          wg.rotation.y += d * Math.min(1, dt * 9);
+          wg.rotation.y += d * Math.min(1, dt * 16);
         }
       }
     }
@@ -35399,6 +35568,7 @@ void main() {
     st = newState();
     trainTrail.clear();
     lastDirMap.clear();
+    lastPosMap.clear();
     routeDraft = [];
     routeMade = false;
     rebuild();
@@ -35570,6 +35740,7 @@ void main() {
       st = newState();
       trainTrail.clear();
       lastDirMap.clear();
+      lastPosMap.clear();
       routeDraft = [];
       routeMade = false;
       rebuild();
@@ -35641,6 +35812,10 @@ void main() {
     wagonPos(id) {
       const wg = wagonMeshes.get(id);
       return wg ? [+wg.position.x.toFixed(2), +wg.position.z.toFixed(2)] : null;
+    },
+    wagonVisible(id) {
+      const wg = wagonMeshes.get(id);
+      return wg ? !!wg.visible : null;
     },
     trail(id) {
       const t = trainTrail.get(id);
