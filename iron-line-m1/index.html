@@ -34149,36 +34149,7 @@ void main() {
     const [nx, nz] = tr.path[0];
     const tx = nx - GRID / 2 + 0.5, tz = nz - GRID / 2 + 0.5;
     const t = Math.max(0, Math.min(1, tr.t || 0));
-    const lx = cx + (tx - cx) * t, lz = cz + (tz - cz) * t;
-    const cur = cellAt(st2, tr.x, tr.z);
-    if (cur && cur.kind === "track" && cur.piece === "curve90") {
-      const ports = piecePorts(cur.piece, cur.rot) || [];
-      if (ports.length === 2) {
-        const dv = (p) => STEP[p];
-        const dirNext = [Math.sign(nx - tr.x), Math.sign(nz - tr.z)];
-        let ei = -1;
-        for (let i = 0; i < 2; i++) {
-          const d = dv(ports[i]);
-          if (d[0] === dirNext[0] && d[1] === dirNext[1]) ei = i;
-        }
-        if (ei >= 0) {
-          const ex = dv(ports[ei]), en = dv(ports[1 - ei]);
-          const ax = cx + 0.5 * en[0], az = cz + 0.5 * en[1];
-          const bx = cx + 0.5 * ex[0], bz = cz + 0.5 * ex[1];
-          const ox = ax + bx - cx, oz = az + bz - cz;
-          const a1 = Math.atan2(az - oz, ax - ox);
-          const a2 = Math.atan2(bz - oz, bx - ox);
-          let d = a2 - a1;
-          while (d > Math.PI) d -= Math.PI * 2;
-          while (d < -Math.PI) d += Math.PI * 2;
-          const ang = a1 + d * t;
-          const rx = ox + 0.5 * Math.cos(ang), rz = oz + 0.5 * Math.sin(ang);
-          const w = Math.sin(Math.PI * t) * 0.85;
-          return { x: lx * (1 - w) + rx * w, z: lz * (1 - w) + rz * w };
-        }
-      }
-    }
-    return { x: lx, z: lz };
+    return { x: cx + (tx - cx) * t, z: cz + (tz - cz) * t };
   }
   function serialize(st2) {
     return JSON.parse(JSON.stringify({
@@ -34532,7 +34503,7 @@ void main() {
   var cellWorld = (x, z) => new Vector3(x - GRID / 2 + 0.5, 0, z - GRID / 2 + 0.5);
   var worldCell = (p) => [Math.round(p.x + GRID / 2 - 0.5), Math.round(p.z + GRID / 2 - 0.5)];
   var TRAIN_SCALE = 0.6;
-  var WAGON_GAP = 0.95;
+  var WAGON_GAP = 0.78;
   var STOP_SIDE_OFFSET = 0.6;
   var LINK_DOT_GEO = new SphereGeometry(0.06, 10, 8);
   var LINK_DOT_OK = new MeshStandardMaterial({ color: 3129178, emissive: 1866296, roughness: 0.6 });
@@ -34742,22 +34713,24 @@ void main() {
   function trailPoint(id, back, fallback) {
     const t = trainTrail.get(id);
     const miss = { x: fallback.x, z: fallback.z, ang: fallback.ang, ok: false };
-    if (!t || t.length < 2) return miss;
+    if (!t || !t.length) return { x: fallback.x, z: fallback.z, ang: fallback.ang, ok: true };
+    if (t.length < 2) return { x: t[0].x, z: t[0].z, ang: fallback.ang, ok: true };
     const head = t[t.length - 1];
     const want = head.d - back;
     for (let i = t.length - 1; i > 0; i--) {
-      const a = t[i - 1], b = t[i];
-      if (a.d <= want) {
-        const k = (b.d - want) / (b.d - a.d || 1);
+      const a2 = t[i - 1], b2 = t[i];
+      if (a2.d <= want) {
+        const k = (b2.d - want) / (b2.d - a2.d || 1);
         return {
-          x: b.x + (a.x - b.x) * k,
-          z: b.z + (a.z - b.z) * k,
-          ang: Math.atan2(b.x - a.x, b.z - a.z),
+          x: b2.x + (a2.x - b2.x) * k,
+          z: b2.z + (a2.z - b2.z) * k,
+          ang: Math.atan2(b2.x - a2.x, b2.z - a2.z),
           ok: true
         };
       }
     }
-    return miss;
+    const a = t[0], b = t[1];
+    return { x: a.x, z: a.z, ang: Math.atan2(b.x - a.x, b.z - a.z), ok: true };
   }
   function clearWorld() {
     while (world.children.length) world.remove(world.children[0]);
@@ -34868,6 +34841,8 @@ void main() {
         o.rotation.y = Math.atan2(tr.dir[0], tr.dir[1]) + Math.PI / 2 + Math.PI;
       }
       o.add(contactShadow(2.4));
+      o.rotation.x = 0;
+      o.rotation.z = 0;
       world.add(o);
       if (ASSETS.wagon) {
         const wg = ASSETS.wagon.clone(true);
@@ -34885,8 +34860,9 @@ void main() {
         const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
         const wp = trailPoint(tr.id, WAGON_GAP, fallback);
         wg.position.set(wp.x, 0.02, wp.z);
-        wg.visible = wp.ok !== false && Math.hypot(wp.x - w.x, wp.z - w.z) > 0.25;
         wg.rotation.y = wp.ang + Math.PI / 2;
+        wg.rotation.x = 0;
+        wg.rotation.z = 0;
         wg.add(contactShadow(2.2));
         world.add(wg);
         wagonMeshes.set(tr.id, wg);
@@ -35459,8 +35435,15 @@ void main() {
               hz = mz;
             }
           }
-          o.rotation.y = Math.atan2(hx, hz) + Math.PI / 2 + Math.PI;
+          const target = Math.atan2(hx, hz) + Math.PI / 2 + Math.PI;
+          let dd = target - o.rotation.y;
+          while (dd > Math.PI) dd -= Math.PI * 2;
+          while (dd < -Math.PI) dd += Math.PI * 2;
+          if (!isFinite(dd)) dd = 0;
+          o.rotation.y += dd * Math.min(1, dt * 12);
         }
+        o.rotation.x = 0;
+        o.rotation.z = 0;
         lastPosMap.set(tr.id, { x: w.x, z: w.z });
         trailPush(tr.id, w.x, w.z);
         const wg = wagonMeshes.get(tr.id);
@@ -35469,12 +35452,14 @@ void main() {
           const fallback = { x: w.x - dirX / len * WAGON_GAP, z: w.z - dirZ / len * WAGON_GAP, ang: Math.atan2(dirX, dirZ) };
           const wp = trailPoint(tr.id, WAGON_GAP, fallback);
           wg.position.set(wp.x, 0.02, wp.z);
-          wg.visible = wp.ok !== false && Math.hypot(wp.x - w.x, wp.z - w.z) > 0.25;
           const target = wp.ang + Math.PI / 2;
           let d = target - wg.rotation.y;
           while (d > Math.PI) d -= Math.PI * 2;
           while (d < -Math.PI) d += Math.PI * 2;
+          if (!isFinite(d)) d = 0;
           wg.rotation.y += d * Math.min(1, dt * 16);
+          wg.rotation.x = 0;
+          wg.rotation.z = 0;
         }
       }
     }
