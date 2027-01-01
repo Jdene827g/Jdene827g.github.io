@@ -34702,10 +34702,10 @@ void main() {
       const d = STEP8[sp.side] || [0, 0];
       const o = asset.clone(true);
       const cw = cellWorld(sp.x, sp.z);
-      const off = platform ? islandDir ? 1 : 0.4 : STOP_SIDE_OFFSET;
+      const off = platform ? islandDir ? 1 : 0.5 : STOP_SIDE_OFFSET;
       const od = islandDir || d;
       o.position.set(cw.x + od[0] * off, 0, cw.z + od[1] * off);
-      o.rotation.y = platform ? sp.side === "E" || sp.side === "W" ? Math.PI / 2 : 0 : { N: 0, E: Math.PI / 2, S: Math.PI, W: -Math.PI / 2 }[sp.side] || 0;
+      o.rotation.y = platform ? { S: 0, E: Math.PI / 2, N: Math.PI, W: -Math.PI / 2 }[sp.side] || 0 : { N: 0, E: Math.PI / 2, S: Math.PI, W: -Math.PI / 2 }[sp.side] || 0;
       o.name = "stop-" + sp.kind;
       world.add(o);
       const mk = stopMarkerSprite(sp.kind);
